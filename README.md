@@ -8,9 +8,6 @@ normalised Excel sheet.
 [![Version](https://img.shields.io/github/v/tag/michaelkrisper/energieausweis-extraktor?sort=semver&label=version)](https://github.com/michaelkrisper/energieausweis-extraktor/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.13-339933.svg)](.nvmrc)
-[![Live demo](https://img.shields.io/badge/demo-krisperapps.de-2ea44f.svg)](https://energieausweis.krisperapps.de/)
-
-**Live demo: <https://energieausweis.krisperapps.de/>**
 
 Everything runs locally in the browser: no server, no upload, no installation. The page is a
 single self-contained HTML file and keeps working offline. The user interface is in German, the
@@ -33,8 +30,7 @@ language of the documents it processes.
 
 ## Usage
 
-Open the [live demo](https://energieausweis.krisperapps.de/), or download
-[`dist/index.html`](dist/index.html) and open it with a double click.
+Download [`dist/index.html`](dist/index.html) and open it with a double click.
 
 1. Click **„Ordner wählen"** (choose folder) or drop folders / PDFs onto the window. The toggle
    **„nur ‚ENERGIE'-Ordner"** lifts the folder-name filter. A running scan can be cancelled; the
