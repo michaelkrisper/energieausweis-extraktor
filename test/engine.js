@@ -22,6 +22,8 @@ const EXPORTS = [
 	"extract",
 	"analyse",
 	"PAGE_WINDOW",
+	"OIB_PAGE_RE",
+	"oibPageMissing",
 	"START_SEARCH_MAX",
 ];
 const engine = new Function(`${src}\nreturn { ${EXPORTS.join(", ")} };`)();
@@ -49,10 +51,9 @@ async function pdfToText(buf, tweak) {
 	try {
 		const doc = await task.promise;
 		const pages = doc.numPages;
-		const read = async (from) => {
+		const read = async (from, to = Math.min(pages, from + engine.PAGE_WINDOW - 1)) => {
 			let text = "";
 			const linePos = [];
-			const to = Math.min(pages, from + engine.PAGE_WINDOW - 1);
 			for (let p = from; p <= to; p++) {
 				const tc = await (await doc.getPage(p)).getTextContent();
 				const items = [];
@@ -97,6 +98,20 @@ async function pdfToText(buf, tweak) {
 				}
 				prevAP = ap;
 				prevTitle = /energieausweis/i.test(t);
+			}
+		}
+		const last = firstPage + out.pagesRead - 1;
+		if (last < pages && engine.oibPageMissing(out.text)) {
+			for (let p = last + 1; p <= Math.min(pages, engine.START_SEARCH_MAX); p++) {
+				const tc = await (await doc.getPage(p)).getTextContent();
+				if (!engine.OIB_PAGE_RE.test(tc.items.map((it) => it.str || "").join(" "))) continue;
+				const extra = await read(p, p);
+				out = {
+					text: out.text + extra.text,
+					linePos: out.linePos.concat(extra.linePos),
+					pagesRead: out.pagesRead + 1,
+				};
+				break;
 			}
 		}
 		return { ...out, pages, firstPage };

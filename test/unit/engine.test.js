@@ -260,6 +260,82 @@ test("pdfToText prefers the first window when it already is a certificate", asyn
 	assert.deepEqual([r.firstPage, r.pagesRead], [1, e.PAGE_WINDOW]);
 });
 
+// eawz (Vorarlberg): OIB data page as the last section, value baselines 1.5 pt above the labels.
+const EAWZ_OIB_PAGE = [
+	[56, 760, "Energieausweis f\\374r Nicht-Wohngeb\\344ude"],
+	[56, 740, "6. Seite 2 gem. OIB Layout"],
+	[56, 560, "W\\304RME- UND ENERGIEBEDARF (Referenzklima)"],
+	[494, 542, "Anforderungen"],
+	[56, 517, "Heizw\\344rmebedarf"],
+	[179, 517.3, "HWB ="],
+	[195, 515.8, "RK"],
+	[235, 515.4, "49,8 kWh/m\\262a"],
+	[56, 423, "W\\304RME- UND ENERGIEBEDARF (Standortklima)"],
+	[281, 395.8, "72.404 kWh/a"],
+	[392, 395, "HWB ="],
+	[447, 395, "56,6 kWh/m\\262a"],
+	[56, 393.5, "Heizw\\344rmebedarf"],
+	[407, 393.5, "SK"],
+	[281, 314.8, "24.209 kWh/a"],
+	[401, 313.3, "BSB ="],
+	[447, 314, "18,9 kWh/m\\262a"],
+	[56, 312.5, "Betriebsstrombedarf"],
+	[281, 301.3, "40.107 kWh/a"],
+	[398, 301.3, "KB ="],
+	[447, 300.5, "31,3 kWh/m\\262a"],
+	[56, 299, "K\\374hlbedarf"],
+	[407, 299.8, "SK"],
+	[298, 287.8, "0 kWh/a"],
+	[394, 287.4, "KEB ="],
+	[451, 287, "0,0 kWh/m\\262a"],
+	[56, 285.5, "K\\374hlenergiebedarf"],
+	[56, 124, "ERSTELLT"],
+];
+
+test("eawz OIB page: values go to the label with the nearest baseline", async () => {
+	const { text, linePos } = await e.pdfToText(makePdf([EAWZ_OIB_PAGE]));
+	const r = e.extract(text, linePos);
+	assert.deepEqual([r.hwb_rk, r.hwb, r.bsb, r.kb, r.keb], ["49.8", "56.6", "18.9", "31.3", "0.0"]);
+});
+
+test("eawz OIB page behind the window is read in addition", async () => {
+	const toc = [...CERT_PAGE, [50, 600, "6.1   Seite 2 gem. OIB Layout."]];
+	assert.equal(e.oibPageMissing("6.1   Seite 2 gem. OIB Layout.\n"), true);
+	assert.equal(
+		e.oibPageMissing("6.1   Seite 2 gem. OIB Layout.\n6. Seite 2 gem. OIB Layout\n"),
+		false,
+	);
+	assert.equal(e.oibPageMissing("Energieausweis"), false);
+	const filler = Array.from({ length: e.PAGE_WINDOW + 1 }, () => FILLER_PAGE);
+	const r = await e.pdfToText(makePdf([toc, ...filler, EAWZ_OIB_PAGE, FILLER_PAGE]));
+	assert.deepEqual([r.firstPage, r.pagesRead], [1, e.PAGE_WINDOW + 1]);
+	assert.equal(r.linePos.at(-1).page, e.PAGE_WINDOW + 3);
+	assert.equal(e.extract(r.text, r.linePos).bsb, "18.9");
+	// already inside the window: nothing is read twice
+	const near = await e.pdfToText(makePdf([toc, EAWZ_OIB_PAGE, ...filler]));
+	assert.equal(near.pagesRead, e.PAGE_WINDOW);
+});
+
+test("GEQ form 2007: glued and spaced labels, Datenblatt blocks", () => {
+	const r = e.extract(
+		[
+			"Energieausweis für Nicht-Wohngebäude",
+			"Straße  Angerweg 15  KG - Nummer   75435",
+			"SPEZIFISCHER HEIZWÄRMEBEDARF BEI 3400 HEIZGRADTAGEN (REFERENZKLIMA)",
+			"konditioniertes Brutto-Volumen1.957 m³  Seehöhe  735 m",
+			"LEK - Wert  55  Soll - Innentemperatur  20 °C",
+			"Ergebnisse am tatsächlichen Standort: Feld am See",
+			"Flächenbezogener Heizwärmebedarf HWB  139,83kWh/m²a",
+			"Ergebnisse Referenzklima",
+			"Flächenbezogener Heizwärmebedarf HWB  116,91kWh/m²a",
+		].join("\n"),
+	);
+	assert.deepEqual(
+		[r.kg_nr, r.bruttovolumen, r.soll_innen, r.hwb, r.hwb_rk],
+		["75435", "1957", "20", "139.83", "116.91"],
+	);
+});
+
 test("analyse separates scan, foreign PDF and certificate", () => {
 	const cert =
 		"ENERGIEAUSWEIS für Wohngebäude\nHeizwärmebedarf  HWB  45,6 kWh/m²a\nfGEE  0,82\n".repeat(3);
