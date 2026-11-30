@@ -597,6 +597,64 @@ function isCertificatePage(pageText){
 }
 
 // ============================================================================
+//  eawz (Vorarlberg): "Seite 2 gem. OIB Layout" — the OIB data page as the last
+//  section of the certificate. One table row = label (left edge), abbreviation,
+//  subscripts and value, each with its own baseline: depending on the document the
+//  value sits up to 4 pt above OR below its label (row pitch 13-16 pt), so the
+//  text lines put it next to the neighbouring metric as often as next to its own.
+//  Assignment here by position only: every value goes to the label with the
+//  nearest baseline (at most half a row pitch away); results are right of the
+//  abbreviation, in the reference-climate block left of the requirement column.
+//  Returns {key: value} for the rows found, or null (page not there).
+// ============================================================================
+const EAWZ_OIB_ROWS = {
+  RK: [[/^Referenz-Heizw/i,'hwb_ref_rk'], [/^Heizw[äa]rmebedarf/i,'hwb_rk'], [/^Au[ßs]+eninduzierter K/i,'kb_stern_rk'],
+       [/^Endenergiebedarf/i,'eeb_rk'], [/^Gesamtenergieeffizienz/i,'fgee_rk']],
+  SK: [[/^Referenz-Heizw/i,'hwb_ref_sk'], [/^Heizw[äa]rmebedarf/i,'hwb'], [/^Warmwasserw/i,'wwwb'], [/^Heizenergiebedarf/i,'heb'],
+       [/^Energieaufwandszahl Warmwasser/i,'eawz_ww'], [/^Energieaufwandszahl Raumheizung/i,'eawz_rh'],
+       [/^Energieaufwandszahl Heizen/i,'eawz_h'], [/^Energieaufwandszahl K[üu]hlen/i,'eawz_k'],
+       [/^Haushaltsstrombedarf/i,'hhsb'], [/^Betriebsstrombedarf/i,'bsb'], [/^K[üu]hlbedarf/i,'kb'], [/^K[üu]hlenergiebedarf/i,'keb'],
+       [/^Befeuchtungsenergiebedarf/i,'befeb'], [/^Beleuchtungsener/i,'beleb'], [/^Endenergiebedarf/i,'eeb'],
+       [/^Prim[äa]renergiebedarf nicht erneuerbar/i,'peb_nern'], [/^Prim[äa]renergiebedarf erneuerbar/i,'peb_ern'],
+       [/^Prim[äa]renergiebedarf\s*$/i,'peb'], [/Kohlendioxidemissionen/i,'co2'], [/^Gesamtenergieeffizienz/i,'fgee'],
+       [/^Photovoltaik-Export/i,'pve']],
+};
+function eawzOibPage(pos, lines){
+  if (!pos) return null;
+  const h = lines.findIndex(ln => /^\s*\d+\.\s+Seite 2 gem\. OIB Layout/.test(ln));
+  if (h < 0 || !pos[h]) return null;
+  const items = [];
+  for (const ln of pos) if (ln.page === pos[h].page)
+    for (const p of ln.parts) if (p.s.trim()) items.push({x:p.x, y:p.y ?? ln.y, s:p.s.trim()});
+  const yOf = re => (items.find(it => it.x < 100 && re.test(it.s)) || {}).y;
+  const yRK = yOf(/ENERGIEBEDARF\s*\(Referenzklima\)/i), ySK = yOf(/ENERGIEBEDARF\s*\(Standortklima\)/i);
+  if (yRK === undefined || ySK === undefined || ySK >= yRK) return null;
+  const yEnd = yOf(/^ERSTELLT$/) ?? -Infinity;
+  const labels = items.filter(it => it.x < 100 && it.y < yRK && it.y > yEnd && /^[A-ZÄÖÜa-zäöü]{4}/.test(it.s) && it.y !== ySK);
+  const ys = labels.map(l => l.y).sort((a,b) => b-a);
+  let pitch = Infinity;
+  for (let i=1;i<ys.length;i++){ const d = ys[i-1]-ys[i]; if (d > 6 && d < pitch) pitch = d; }
+  if (!isFinite(pitch)) return null;
+  const xReq = (items.find(it => /^Anforderungen$/.test(it.s)) || {}).x ?? 480;   // requirement column (RK block)
+  const out = {};
+  const VAL = new RegExp('^('+NUMRE+')\\s*(?:kWh\\/m²a|kWh\\/a|kg\\/m²a)?$');
+  for (const it of items){
+    const m = it.s.match(VAL); if (!m || it.y >= yRK || it.y <= yEnd) continue;
+    const rk = it.y > ySK;
+    // RK: result column between the abbreviation and the requirements; SK: the
+    // specific value right of the second abbreviation (left of it: Q in kWh/a)
+    if (rk ? !(it.x > 210 && it.x < xReq - 70) : !(it.x > 425)) continue;
+    if (!rk && /kWh\/a$/.test(it.s)) continue;
+    let best = null;
+    for (const l of labels) if ((l.y > ySK) === rk && (!best || Math.abs(l.y-it.y) < Math.abs(best.y-it.y))) best = l;
+    if (!best || Math.abs(best.y-it.y) > pitch/2) continue;
+    const row = EAWZ_OIB_ROWS[rk ? 'RK' : 'SK'].find(([re]) => re.test(best.s));
+    if (row && out[row[1]] === undefined) out[row[1]] = cleanNum(m[1]);
+  }
+  return out;
+}
+
+// ============================================================================
 //  ArchiPHYSIK form OIB 2019 WITHOUT labels in the text layer ("labellos").
 //  ArchiPHYSIK 18–25 (IfEA, Pilz & Partner, RWT plus …) prints all
 //  form labels of the OIB 2019 certificate as vector graphics — the text layer holds
@@ -962,10 +1020,10 @@ function extract(text, linePos){
       if (/^[A-ZÄÖÜ][a-zäöüß]/.test(cand) && !/Baujahr|Erbaut|Nutzung|Wohnen|Letzte|Umsetzung/i.test(cand)){ r.kg = cand.slice(0,28); break; }
     }
   }
-  r.kg_nr        = byLabel(lines, /KG-?N(?:r\.?|ummer)/i, {max:12});
+  r.kg_nr        = byLabel(lines, /KG\s?-?\s?N(?:r\.?|ummer)/i, {max:12});
   // ArchiPHYSIK 25 places the cover page values ABOVE the label row
   // ("1150  Wien-…  01306" / "PLZ/Ort  KG-Nr.") -> x-aligned from above.
-  if (!/^\d{3,6}\b/.test(r.kg_nr)) r.kg_nr = numAboveLabel(/KG-?N(?:r\.?|ummer)/i);
+  if (!/^\d{3,6}\b/.test(r.kg_nr)) r.kg_nr = numAboveLabel(/KG\s?-?\s?N(?:r\.?|ummer)/i);
   if (!/^\d{3,6}$/.test(r.kg_nr)) r.kg_nr = '';
   r.gstnr        = byLabel(lines, /Grundst[üu]cks?(?:nummer|nr)\.?(?:\(n\))?/i, {max:40});
   if (!/\d/.test(r.gstnr)) r.gstnr = '';
@@ -1054,7 +1112,7 @@ function extract(text, linePos){
     r.lueftung   = reText(text, /\b(RLT (?:mit|ohne) WRG|Fensterl[üu]ftung|kontrollierte? Wohnrauml[üu]ftung|mechanische L[üu]ftung|nat[üu]rlich(?:e L[üu]ftung)?)\b/i) || r.lueftung;
   r.bgf          = byLabel(lines, /Brutto-?Grundfl[äa]che/i, {num:true, unit:'m²', ok:rng(5, 5e6)});
   r.bezugsflaeche= byLabel(lines, /Bezugs-?(?:fl[äa]che|Grundfl[äa]che)|konditionierte?\s+(?:Brutto-?Grundfl[äa]che|Fl[äa]che)/i, {num:true, unit:'m²', down:true, ok:rng(5, 5e6)});
-  r.bruttovolumen= byLabel(lines, /(?:beheiztes\s+)?Brutto[- ]?Volumen/i, {num:true, unit:'m³', down:true, ok:rng(10, 5e7)});
+  r.bruttovolumen= byLabel(lines, /(?:(?:beheiztes|konditioniertes)\s+)?Brutto[- ]?Volumen/i, {num:true, unit:'m³', down:true, ok:rng(10, 5e7)});
   r.char_laenge  = byLabel(lines, /charakteristische\s+L[äa]nge/i, {num:true, unit:'m', up:true, down:true, ok:rng(0.2, 40)});
   r.kompaktheit  = byLabel(lines, /Kompaktheit/i, {num:true, unit:'1\\/m', ok:rng(0.02, 3)});
   r.u_mittel     = byLabel(lines, /mittlerer\s+U-?Wert/i, {num:true, unit:'W\\/m', down:true, ok:rng(0.03, 6)})
@@ -1074,7 +1132,7 @@ function extract(text, linePos){
   r.heiztage     = byLabel(lines, /Heiztage/i, {num:true, unit:'d', ok:rng(0, 366)});
   r.huellflaeche = byLabel(lines, /Geb[äa]ude-?H[üu]llfl[äa]che/i, {num:true, unit:'m²', ok:rng(5, 5e6)});
   // OIB 2025 calls it "Bemessungstemperatur (Heizfall)"
-  r.soll_innen   = byLabel(lines, /Soll-?Innentemperatur|Bemessungstemperatur\s*\(\s*Heizfall\s*\)/i, {num:true, unit:'°C', ok:rng(5, 35)});
+  r.soll_innen   = byLabel(lines, /Soll\s?-?\s?Innentemperatur|Bemessungstemperatur\s*\(\s*Heizfall\s*\)/i, {num:true, unit:'°C', ok:rng(5, 35)});
   // construction type: value directly after the label ("Bauweise  schwer") or adjectival
   // in running text ("schwere Bauweise", older layouts) — known classes only.
   r.bauweise     = reText(text, /Bauweise\s*[: ]\s*((?:sehr\s+)?(?:mittelschwer|leicht|mittel|schwer))/i)
@@ -1116,7 +1174,8 @@ function extract(text, linePos){
   // partly moves the index suffixes (SK / RK / Ref,SK) to the following row. We
   // anchor at the German label + the specific kWh/m²a value and
   // route via the block context (which climate section) or the suffix.
-  const SEC_SK = /WÄRME-?\s*UND ENERGIEBEDARF|AM (?:GEBÄUDE)?STANDORT|Standortklima|am Gebäudestandort/i;
+  // "Ergebnisse am tatsächlichen Standort: <Ort>" = SK block of the GEQ Datenblatt (form 2007)
+  const SEC_SK = /WÄRME-?\s*UND ENERGIEBEDARF|AM (?:GEBÄUDE)?STANDORT|Standortklima|am Gebäudestandort|am tatsächlichen Standort/i;
   const SEC_RK = /ANFORDERUNGEN|Referenzklima|fiktiven Referenzstandort/i;
   // a row switches the block only if it is essentially the HEADING.
   // The explanatory prose of the certificates uses the same words ("RK: Das
@@ -2405,6 +2464,16 @@ function extract(text, linePos){
         const sg = segs(j).filter(s => s.x > xe && Math.abs(s.y - ly) <= 5);
         if (sg.length && sg.every(s => name(s.t))){ v = {t: sg.map(s => s.t).join(' '), x: sg[0].x, y: sg[0].y, l: j}; break; }
       }
+      // Name wrapped over two lines and centred on the label row (GEQ 2007:
+      // "AEE Energiedienstleistungen" above, "GmbH" below "ErstellerIn  Organisation"):
+      // one x-aligned cell each just above and below -> starts at the upper one.
+      if (!v && pos[l-1] && pos[l+1] && pos[l-1].page === pos[l].page && pos[l+1].page === pos[l].page){
+        const up = segs(l-1).filter(s => s.x > xe), dn = segs(l+1).filter(s => s.x > xe);
+        if (up.length === 1 && dn.length === 1 && Math.abs(up[0].x - dn[0].x) <= 2
+            && up[0].y - ly > 0 && up[0].y - ly <= 8 && ly - dn[0].y > 0 && ly - dn[0].y <= 8
+            && name(up[0].t) && name(dn[0].t) && !/\d/.test(up[0].t + dn[0].t))
+          v = {t: up[0].t, x: up[0].x, y: up[0].y, l: l-1};
+      }
       if (!v) continue;
       let out = v.t, last = v.y;
       for (let k = v.l+1, n = 0; k < lines.length && k <= v.l+4 && n < 2; k++){
@@ -2422,6 +2491,15 @@ function extract(text, linePos){
   // ArchiPHYSIK 2019 form without labels in the text layer: form slots beat
   // the generic matches (which there only reach data sheet/appendix).
   Object.assign(r, apUnlabeled(pos, text, s => moji ? s.replace(/[ƒ‰ˆ¸‹÷ﬂ≤≥∞]/g, c => MOJI[c]) : s) || {});
+  // eawz OIB page: the row-by-position value fills a gap or replaces a DIFFERENT
+  // quantity the line logic took from a neighbouring row. A value that merely is the
+  // same number with more decimals (eawz's own pages: 32,01 vs. 32,0) stays.
+  const eo = eawzOibPage(pos, lines);
+  if (eo) for (const k in eo){
+    const g = parseFloat(cleanNum(String(r[k] || ''))), v = parseFloat(eo[k]);
+    const dec = (eo[k].split('.')[1] || '').length;
+    if (!r[k] || !isFinite(g) || Math.abs(g - v) > 0.5 * Math.pow(10, -dec) + 1e-9) r[k] = eo[k];
+  }
   // -- Plausibility: only FLAG contradictions (r.reviewNote -> status "PRÜFEN · …"),
   // never overwrite values. Each rule is a normative or arithmetic
   // relation that holds exactly in all correctly read corpus certificates.
@@ -2505,6 +2583,15 @@ const PAGE_WINDOW = 14;
 // front). If the first window is not a certificate, pdfToText looks for its first page
 // up to here and reads the window from there.
 const START_SEARCH_MAX = 150;
+
+// eawz (Vorarlberg) prints the "Seite 2 gem. OIB Layout" with all key figures as the
+// LAST section; in long certificates it lies behind the window. True if the table of
+// contents announces that section ("6.1   Seite 2 gem. OIB Layout.") but its page
+// (heading "6. Seite 2 gem. OIB Layout") is not in the text -> pdfToText adds that page.
+const OIB_PAGE_RE = /Seite 2 gem\. OIB Layout/;
+function oibPageMissing(text){
+  return OIB_PAGE_RE.test(text) && !/^\s*\d+\.\s+Seite 2 gem\. OIB Layout/m.test(text);
+}
 
 // One decision for browser and tests: foreign PDF (null), scan, or certificate with
 // its status. pagesRead = pages actually in `text` (NOT the page count of the PDF: a
@@ -2700,10 +2787,9 @@ async function pdfToText(file, tweak){
   try{
     const doc = await task.promise;
     const pages = doc.numPages;
-    const read = async from => {
+    const read = async (from, to = Math.min(pages, from + PAGE_WINDOW - 1)) => {
       let text='';
       const linePos = [];
-      const to = Math.min(pages, from + PAGE_WINDOW - 1);
       for (let p=from;p<=to;p++){
         const page = await doc.getPage(p);
         const tc = await page.getTextContent();
@@ -2746,6 +2832,16 @@ async function pdfToText(file, tweak){
           if (isEnergyCertificate(cand.text, cand.linePos)){ firstPage = from; out = cand; break; }
         }
         prevAP = ap; prevTitle = /energieausweis/i.test(t);
+      }
+    }
+    const last = firstPage + out.pagesRead - 1;
+    if (last < pages && oibPageMissing(out.text)){
+      for (let p=last+1; p<=Math.min(pages, START_SEARCH_MAX); p++){
+        const tc = await (await doc.getPage(p)).getTextContent();
+        if (!OIB_PAGE_RE.test(tc.items.map(it => it.str||'').join(' '))) continue;
+        const extra = await read(p, p);
+        out = {text: out.text+extra.text, linePos: out.linePos.concat(extra.linePos), pagesRead: out.pagesRead+1};
+        break;
       }
     }
     return {...out, pages, firstPage};

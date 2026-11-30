@@ -72,7 +72,8 @@ drag and drop). Firefox and Safari fall back to `<input webkitdirectory>`.
 Only a window of 14 pages is read per PDF, because the appendices behind the form pages carry
 numbers that would displace the right ones. Normally that is pages 1-14; if those are not a
 certificate (exposé, report or cover letters in front), the window starts at the first later
-page that looks like one (status `… · ab Seite N`). The extraction is heuristic: review values
+page that looks like one (status `… · ab Seite N`). The Vorarlberg form keeps its OIB data
+page at the very end; that page is read in addition. The extraction is heuristic: review values
 before using them.
 
 ## Development

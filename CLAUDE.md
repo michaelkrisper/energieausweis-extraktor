@@ -79,6 +79,12 @@ node test/dump.js test/samples/<file>.pdf 2>/dev/null      # layout text exactly
   rows the actual value is right of the abbreviation and the limit left of it
   (`actualRight`); `…,zul` subscripts mark limits (`dropLimits`). Text heuristics are
   only the fallback when no `linePos` exists.
+- Vorarlberg eawz form: its "Seite 2 gem. OIB Layout" is the last section and may lie
+  behind the page window; `pdfToText` reads that one page in addition when the table of
+  contents announces it. On that page value and label baselines differ by up to 4 pt in
+  either direction, so `eawzOibPage` assigns values to the label with the nearest
+  baseline; it fills gaps and replaces different quantities, but keeps the more precise
+  print of the same number from the eawz pages.
 - `LINE_TOL` (1.25, in `groupLines`) sits in a gap of the corpus baseline offsets. Any
   change to it, `groupLines` or `pdfToText` needs the corpus at 100 % AND `--jitter`
   green. "More plausible" line reconstruction without corpus proof has been a
