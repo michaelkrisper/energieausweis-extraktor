@@ -46,7 +46,7 @@ Status column:
 | `OK · n Kennzahlen` | extracted, *n* energy key figures found |
 | `PRÜFEN · …` | values extracted, but a plausibility check or the cover-page class disagrees; review the row |
 | `MANUELL · kein Text (Scan?)` | no text layer (scanned); enter by hand |
-| `MANUELL · Kennzahlen nicht gefunden` | layout not recognised |
+| `MANUELL · Kennzahlen nicht gefunden` | layout not recognised; the row stays empty |
 | `MANUELL · passwortgeschützt` / `Lesefehler` | file cannot be read |
 
 Chromium-based browsers (Chrome, Edge) get the File System Access API (folder picker and folder

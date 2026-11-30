@@ -2510,7 +2510,7 @@ function oibPageMissing(text){
 }
 
 // One decision for browser and tests: foreign PDF (null), scan, or certificate with
-// its status. pagesRead = pages actually in `text` (NOT the page count of the PDF: a
+// its status. MANUELL rows carry the status only. pagesRead = pages actually in `text` (NOT the page count of the PDF: a
 // long appendix must not dilute the text density), firstPage = start of the window.
 function analyse(text, linePos, pagesRead, firstPage){
   const where = firstPage > 1 ? ' · ab Seite '+firstPage : '';
@@ -2521,8 +2521,10 @@ function analyse(text, linePos, pagesRead, firstPage){
   const row = extract(text, linePos);
   const got = METRIC_KEYS.filter(k=>row[k]).length;
   if (!row.hwb && !row.fgee && !row.peb && !row.hwb_ref_sk && !row.lek)
-    row.status = 'MANUELL · Kennzahlen nicht gefunden'+where;
-  else if (row.reviewNote)
+    // A MANUELL row stays empty: without the form, whatever else was found comes
+    // from appendix pages and is unchecked (once: the data of another building).
+    return {status:'MANUELL · Kennzahlen nicht gefunden'+where};
+  if (row.reviewNote)
     // Cover-page cross-check contradicts the table -> value is present but
     // suspicious. Numbers stay untouched, only the status warns.
     row.status = 'PRÜFEN · '+row.reviewNote+where;
