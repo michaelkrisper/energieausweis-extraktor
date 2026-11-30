@@ -347,10 +347,13 @@ test("analyse separates scan, foreign PDF and certificate", () => {
 	// the text density counts the pages read, not the pages of the PDF
 	assert.match(e.analyse(cert, null, 2, 1).status, /^OK/);
 	assert.equal(e.analyse(cert, null, 400, 1).status, "MANUELL · kein Text (Scan?)");
-	assert.match(
-		e.analyse("ENERGIEAUSWEIS für Wohngebäude ".repeat(10), null, 1, 1).status,
-		/^MANUELL · Kennzahlen nicht gefunden$/,
-	);
+	// MANUELL rows stay empty: no partial fields from pages other than the form
+	const partial =
+		"ENERGIEAUSWEIS für Wohngebäude\nPLZ/Ort  2230 Gänserndorf\nGrundstücksnr.  1732/2\n".repeat(5);
+	assert.equal(e.extract(partial).plz_ort, "2230 Gänserndorf");
+	assert.deepEqual(e.analyse(partial, null, 1, 1), {
+		status: "MANUELL · Kennzahlen nicht gefunden",
+	});
 });
 
 test("vendored pdf.js matches the version the harness tests with", () => {

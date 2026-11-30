@@ -69,6 +69,7 @@ node test/dump.js test/samples/<file>.pdf 2>/dev/null      # layout text exactly
 ## Engine rules
 
 - An empty cell or `MANUELL` beats a wrong number. No OCR: scanned PDFs are `MANUELL`.
+  A `MANUELL` row carries file, path and status only, no partial values (`analyse()`).
 - Plausibility checks and the cover-page class cross-check (`coverClasses`) only append
   to `r.reviewNote` (status `PRÜFEN · …`); never overwrite an extracted value. New rules
   must keep zero false alarms on the corpus; a document that contradicts itself is
