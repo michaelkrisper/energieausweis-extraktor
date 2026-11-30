@@ -573,17 +573,27 @@ function groupLines(items){
   return out;
 }
 
-// Is this an energy certificate at all? (otherwise skip)
-// linePos (optional): the ArchiPHYSIK 2019 form without labels (apUnlabeled) has
-// not a single keyword in the text layer — there the form grid decides.
-function isEnergyCertificate(text, linePos){
+function certScore(text){
   const t = text.toLowerCase(); let s = 0;
   if (/energieausweis/.test(t)) s += 2;
   if (/heizw[äa]rmebedarf|\bhwb\b/.test(t)) s++;
   if (/gesamtenergieeffizienz|\bfgee\b/.test(t)) s++;
   if (/oib[\s\-]?richtlinie\s*6|prim[äa]renergie|\bpeb\b|eavg\b|gebäude-kenndaten/i.test(t)) s++;
   if (/kwh\/m²a|kwh\/m2a/.test(t)) s++;
-  return s >= 2 || !!(linePos && /ArchiPHYSIK/.test(text) && (apUnlabeled(linePos, text, x => x) || {}).kategorie);
+  return s;
+}
+// Is this an energy certificate at all? (otherwise skip)
+// linePos (optional): the ArchiPHYSIK 2019 form without labels (apUnlabeled) has
+// not a single keyword in the text layer — there the form grid decides.
+function isEnergyCertificate(text, linePos){
+  return certScore(text) >= 2 || !!(linePos && /ArchiPHYSIK/.test(text) && (apUnlabeled(linePos, text, x => x) || {}).kategorie);
+}
+
+// First page of a certificate that starts further back in a PDF (pdfToText). Stricter
+// than isEnergyCertificate: the form title plus a key figure on ONE page, so a report
+// that merely mentions "HWB ... kWh/m²a" does not open a window.
+function isCertificatePage(pageText){
+  return /energieausweis/i.test(pageText) && certScore(pageText) >= 3;
 }
 
 // ============================================================================
@@ -2486,9 +2496,41 @@ function extract(text, linePos){
   return r;
 }
 
+// Pages read per certificate. Deliberately a window, not the whole PDF: behind the
+// form pages come appendices (component lists, charts, monthly balances) whose numbers
+// would displace the right ones (corpus without limit: 14 wrong values; limit 10: 28
+// missing ones).
+const PAGE_WINDOW = 14;
+// A certificate may start further back (exposé, expert report, cover letters in
+// front). If the first window is not a certificate, pdfToText looks for its first page
+// up to here and reads the window from there.
+const START_SEARCH_MAX = 150;
+
+// One decision for browser and tests: foreign PDF (null), scan, or certificate with
+// its status. pagesRead = pages actually in `text` (NOT the page count of the PDF: a
+// long appendix must not dilute the text density), firstPage = start of the window.
+function analyse(text, linePos, pagesRead, firstPage){
+  const where = firstPage > 1 ? ' · ab Seite '+firstPage : '';
+  if (text.replace(/\s/g,'').length / Math.max(pagesRead,1) < 60)
+    // No text layer -> scanned. In ENERGIE folders probably a certificate -> manual, don't skip.
+    return {status:'MANUELL · kein Text (Scan?)'};
+  if (!isEnergyCertificate(text, linePos)) return null;   // has text, not a certificate -> skip
+  const row = extract(text, linePos);
+  const got = METRIC_KEYS.filter(k=>row[k]).length;
+  if (!row.hwb && !row.fgee && !row.peb && !row.hwb_ref_sk && !row.lek)
+    row.status = 'MANUELL · Kennzahlen nicht gefunden'+where;
+  else if (row.reviewNote)
+    // Cover-page cross-check contradicts the table -> value is present but
+    // suspicious. Numbers stay untouched, only the status warns.
+    row.status = 'PRÜFEN · '+row.reviewNote+where;
+  else row.status = 'OK · '+got+' Kennzahlen'+where;
+  return row;
+}
+
 // ---- State ----
 let DATA = [];
-let SKIPPED = 0;
+let SKIPPED = [];          // paths of the PDFs skipped as "not a certificate"
+let scanning = false;
 let dirName = '';
 let sortKey = null, sortDir = 1;
 let cancelScan = false;
@@ -2596,16 +2638,23 @@ function render(){
 
 function updateStats(){
   const total = DATA.length;
-  const man = DATA.filter(d=>d.status.toLowerCase().includes('manuell')).length;
-  const ok = total-man;
-  let html = '';
-  if (total || SKIPPED){
-    html = '<span class="pill total">'+total+' Energieausweise</span>'
-         + '<span class="pill ok">'+ok+' OK</span>'
-         + '<span class="pill manuell">'+man+' manuell</span>';
-    if (SKIPPED) html += '<span class="pill skip">'+SKIPPED+' übersprungen</span>';
+  const count = re => DATA.filter(d=>re.test(d.status)).length;
+  const man = count(/manuell/i), rev = count(/prüfen/i);
+  const pill = (cls, text, title) => {
+    const el = document.createElement('span');
+    el.className = 'pill '+cls; el.textContent = text;
+    if (title) el.title = title;
+    return el;
+  };
+  const stats = $('stats');
+  stats.textContent = '';
+  if (total || SKIPPED.length){
+    stats.append(pill('total', total+' Energieausweise'), pill('ok', (total-man-rev)+' OK'));
+    if (rev) stats.append(pill('manuell', rev+' prüfen'));
+    stats.append(pill('manuell', man+' manuell'));
+    if (SKIPPED.length) stats.append(pill('skip', SKIPPED.length+' übersprungen',
+      'Kein Energieausweis erkannt:\n'+SKIPPED.slice(0,40).join('\n')+(SKIPPED.length>40 ? '\n… und '+(SKIPPED.length-40)+' weitere' : '')));
   }
-  $('stats').innerHTML = html;
   $('export').disabled = total===0;
 }
 
@@ -2648,35 +2697,61 @@ async function* walk(dirHandle, prefix='', inEnergyDir=false){
 async function pdfToText(file, tweak){
   const buf = await file.arrayBuffer();
   const task = pdfjsLib.getDocument({data:buf, useWorkerFetch:false, isEvalSupported:false});
-  const doc = await task.promise;
-  const pages = doc.numPages;
-  let text='';
-  const linePos = [];
-  const n = Math.min(pages, 14);
-  for (let p=1;p<=n;p++){
-    const page = await doc.getPage(p);
-    const tc = await page.getTextContent();
-    const items = [];
-    for (const it of (tweak ? tweak(tc.items, p) : tc.items)){
-      if (!it.str || !it.transform) continue;
-      items.push({x: it.transform[4], y: it.transform[5], w: it.width||0, s: it.str});
-    }
-    for (const parts of groupLines(items)){             // top first, by x within each line
-      let line='', lastX=null;
-      for (const part of parts){
-        if (lastX!==null && part.x-lastX > 14) line+='  '; // column gap -> double space
-        line += part.s;
-        lastX = part.x + part.s.length*5;
+  try{
+    const doc = await task.promise;
+    const pages = doc.numPages;
+    const read = async from => {
+      let text='';
+      const linePos = [];
+      const to = Math.min(pages, from + PAGE_WINDOW - 1);
+      for (let p=from;p<=to;p++){
+        const page = await doc.getPage(p);
+        const tc = await page.getTextContent();
+        const items = [];
+        for (const it of (tweak ? tweak(tc.items, p) : tc.items)){
+          if (!it.str || !it.transform) continue;
+          items.push({x: it.transform[4], y: it.transform[5], w: it.width||0, s: it.str});
+        }
+        for (const parts of groupLines(items)){             // top first, by x within each line
+          let line='', lastX=null;
+          for (const part of parts){
+            if (lastX!==null && part.x-lastX > 14) line+='  '; // column gap -> double space
+            line += part.s;
+            lastX = part.x + part.s.length*5;
+          }
+          text += line+'\n';
+          const y = Math.max(...parts.map(q => q.y));   // line y = topmost item (form grid, apUnlabeled)
+          linePos.push({page:p, y, parts});
+        }
+        text += '\n';
+        linePos.push({page:p, parts:[]});
       }
-      text += line+'\n';
-      const y = Math.max(...parts.map(q => q.y));   // line y = topmost item (form grid, apUnlabeled)
-      linePos.push({page:p, y, parts});
+      return {text, linePos, pagesRead: to-from+1};
+    };
+    let firstPage = 1, out = await read(1);
+    // Certificate embedded further back: first later page that looks like one. The
+    // label-less ArchiPHYSIK form has no keyword on its first pages (or on any), so the
+    // first page of a run with the ArchiPHYSIK footer is a candidate as well; a
+    // candidate counts only if the window read from it is a certificate.
+    if (pages > PAGE_WINDOW && !isEnergyCertificate(out.text, out.linePos)){
+      let prevAP = false, prevTitle = false;
+      for (let p=PAGE_WINDOW+1; p<=Math.min(pages, START_SEARCH_MAX); p++){
+        const tc = await (await doc.getPage(p)).getTextContent();
+        const t = tc.items.map(it => it.str||'').join(' ');
+        const ap = /ArchiPHYSIK/.test(t);
+        if (isCertificatePage(t) || (ap && !prevAP)){
+          // a bare title page ("ENERGIEAUSWEIS" + project) in front belongs to it
+          const from = isCertificatePage(t) && prevTitle ? p-1 : p;
+          const cand = await read(from);
+          if (isEnergyCertificate(cand.text, cand.linePos)){ firstPage = from; out = cand; break; }
+        }
+        prevAP = ap; prevTitle = /energieausweis/i.test(t);
+      }
     }
-    text += '\n';
-    linePos.push({page:p, parts:[]});
+    return {...out, pages, firstPage};
+  } finally {
+    await task.destroy();
   }
-  await task.destroy();
-  return {text, pages, linePos};
 }
 
 // ---- Scan pipeline: all sources (picker, drag&drop, file-dialog fallback)
@@ -2686,14 +2761,30 @@ function setProgress(done, total, name){
   $('progtext').textContent = done+' / '+total+' · '+name;
 }
 
+// A file pdf.js never finishes must not block the whole scan (button stays disabled).
+const FILE_TIMEOUT_MS = 120000;
+function withTimeout(promise, ms){
+  let timer;
+  const late = new Promise((_, reject)=>{ timer = setTimeout(()=>reject(new Error('Zeitüberschreitung')), ms); });
+  return Promise.race([promise, late]).finally(()=>clearTimeout(timer));
+}
+
 async function runScan(list){
+  if (scanning){ toast('Es läuft bereits ein Scan — bitte abwarten oder abbrechen.', 'warn'); return; }
   if (!list.length){
     toast($('onlyEnergie').checked
       ? 'Keine PDFs in Ordnern mit „ENERGIE" im Namen gefunden. Tipp: Häkchen „nur ENERGIE-Ordner" entfernen, um alle Ordner zu durchsuchen.'
       : 'Keine PDF-Dateien gefunden.', 'warn');
     return;
   }
-  await pdfjsReady;   // pdf.js module + worker fully loaded
+  scanning = true;
+  try{
+    await pdfjsReady;   // pdf.js module + worker fully loaded
+  }catch(err){
+    scanning = false;
+    toast('PDF-Bibliothek konnte nicht geladen werden ('+(err.message||err)+'). Seite neu laden oder Chrome/Edge verwenden.', 'warn');
+    return;
+  }
 
   cancelScan = false;
   $('pick').disabled = true;
@@ -2705,52 +2796,31 @@ async function runScan(list){
   // overlapped instead of summed -> often many times faster on network drives. Results
   // are stored by original index so DATA order stays deterministic (= scan order).
   const READ_CONCURRENCY = 6;
-  DATA = []; SKIPPED = 0; sortKey = null;
+  DATA = []; SKIPPED = []; sortKey = null;
   const results = new Array(list.length);   // per i: row object | null (skipped) | empty (pending)
   let done = 0, next = 0;
 
   function rebuild(){
-    DATA = []; SKIPPED = 0;
-    for (const r of results){
-      if (r === undefined) continue;        // not done yet
-      if (r === null) { SKIPPED++; continue; }
-      DATA.push(r);
-    }
+    DATA = []; SKIPPED = [];
+    results.forEach((r, i)=>{
+      if (r === undefined) return;          // not done yet
+      if (r === null) SKIPPED.push(list[i].path);
+      else DATA.push(r);
+    });
   }
 
   async function processOne(i){
     const item = list[i];
     const row = {datei:item.name, pfad:item.path, status:''};
     try{
-      const file = await item.getFile();
-      const {text, pages, linePos} = await pdfToText(file);
-      const charsPerPage = text.replace(/\s/g,'').length / Math.max(pages,1);
-
-      if (charsPerPage < 60){
-        // No text layer -> scanned. In ENERGIE folders probably a certificate -> manual, don't skip.
-        row.status = 'MANUELL · kein Text (Scan?)';
-        results[i] = row;
-      } else if (!isEnergyCertificate(text, linePos)){
-        // Has text but is obviously not an energy certificate -> skip.
-        results[i] = null;
-      } else {
-        Object.assign(row, extract(text, linePos));
-        const got = METRIC_KEYS.filter(k=>row[k]).length;
-        if (!row.hwb && !row.fgee && !row.peb && !row.hwb_ref_sk && !row.lek){
-          row.status = 'MANUELL · Kennzahlen nicht gefunden';
-        } else if (row.reviewNote){
-          // Cover-page cross-check contradicts the table -> value is present but
-          // suspicious. Numbers stay untouched, only the status warns.
-          row.status = 'PRÜFEN · ' + row.reviewNote;
-        } else {
-          row.status = 'OK · '+got+' Kennzahlen';
-        }
-        results[i] = row;
-      }
+      const {text, linePos, pagesRead, firstPage} =
+        await withTimeout(item.getFile().then(f => pdfToText(f)), FILE_TIMEOUT_MS);
+      const res = analyse(text, linePos, pagesRead, firstPage);
+      results[i] = res && Object.assign(row, res);
     }catch(err){
       row.status = (err && err.name === 'PasswordException')
         ? 'MANUELL · passwortgeschützt'
-        : 'MANUELL · Lesefehler ('+(err.message||err)+')';
+        : 'MANUELL · Lesefehler ('+((err && err.message)||err)+')';
       results[i] = row;
     }
     done++;
@@ -2761,16 +2831,20 @@ async function runScan(list){
   async function worker(){
     while (next < list.length && !cancelScan) await processOne(next++);
   }
-  await Promise.all(Array.from({length: Math.min(READ_CONCURRENCY, list.length)}, worker));
-  rebuild();
-
-  $('progress').hidden = true;
-  $('cancel').hidden = true;
-  $('pick').disabled = false;
-  render();
+  try{
+    await Promise.all(Array.from({length: Math.min(READ_CONCURRENCY, list.length)}, worker));
+  } finally {
+    rebuild();
+    scanning = false;
+    $('progress').hidden = true;
+    $('cancel').hidden = true;
+    $('pick').disabled = false;
+    render();
+  }
+  const skipped = SKIPPED.length;
   if (cancelScan) toast('Scan abgebrochen — '+DATA.length+' Energieausweise bis dahin eingelesen.', 'warn');
   else if (!DATA.length) toast('Gefundene PDFs sind offenbar keine Energieausweise — alle übersprungen.', 'warn');
-  else toast(DATA.length+' Energieausweis'+(DATA.length===1?'':'e')+' eingelesen'+(SKIPPED?' ('+SKIPPED+' fremde PDFs übersprungen)':'')+'.', 'ok');
+  else toast(DATA.length+' Energieausweis'+(DATA.length===1?'':'e')+' eingelesen'+(skipped?' ('+skipped+' fremde PDFs übersprungen)':'')+'.', 'ok');
 }
 
 $('cancel').addEventListener('click', ()=>{ cancelScan = true; });
@@ -2811,6 +2885,7 @@ window.addEventListener('dragenter', e=>{ e.preventDefault(); dragDepth++; docum
 window.addEventListener('dragleave', ()=>{ if (--dragDepth <= 0){ dragDepth = 0; document.body.classList.remove('dragging'); } });
 window.addEventListener('drop', async e=>{
   e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
+  if (scanning){ runScan([]); return; }       // only the "already scanning" notice
   const items = [...e.dataTransfer.items].filter(it=>it.kind==='file');
   const plainFiles = [...e.dataTransfer.files];
   const all = !$('onlyEnergie').checked;
@@ -2840,8 +2915,10 @@ document.getElementById('export').addEventListener('click', ()=>{
   const aoa = [ COLUMNS.map(c=>c.label) ];
   DATA.forEach(d=> aoa.push(COLUMNS.map(c=>{
     let v = d[c.key]||'';
-    if (NUM_KEYS.has(c.key) && v!=='' && !isNaN(v)) return Number(v);
-    return v;
+    if (!NUM_KEYS.has(c.key) || v==='') return v;
+    // edited cells: "90,8" / "1.234,5" typed the Austrian way are numbers too
+    const n = /^\s*-?[\d.]*\d,\d+\s*$/.test(v) ? cleanNum(v) : String(v).trim();
+    return n!=='' && !isNaN(n) ? Number(n) : v;
   })));
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = COLUMNS.map(c=>({wch: Math.max(10, c.label.length+2)}));

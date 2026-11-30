@@ -166,16 +166,21 @@ test("every numeric key is a known column", () => {
 	for (const k of [...e.NUM_KEYS, ...e.METRIC_KEYS]) assert.ok(keys.has(k), k);
 });
 
-// Minimal hand-built PDF: one page, Helvetica text items at given positions.
-function makePdf(items) {
-	const stream = items.map(([x, y, s]) => `BT /F1 9 Tf ${x} ${y} Td (${s}) Tj ET`).join("\n");
+// Minimal hand-built PDF: per page a list of Helvetica text items at given positions.
+function makePdf(pages) {
+	const kids = pages.map((_, i) => `${4 + 2 * i} 0 R`).join(" ");
 	const objs = [
 		"<< /Type /Catalog /Pages 2 0 R >>",
-		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-		`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+		`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`,
 		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
 	];
+	pages.forEach((items, i) => {
+		const stream = items.map(([x, y, s]) => `BT /F1 9 Tf ${x} ${y} Td (${s}) Tj ET`).join("\n");
+		objs.push(
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${5 + 2 * i} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`,
+			`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+		);
+	});
 	let pdf = "%PDF-1.4\n";
 	const offs = objs.map((o, i) => {
 		const at = pdf.length;
@@ -188,24 +193,88 @@ function makePdf(items) {
 	return new Uint8Array(Buffer.from(pdf, "latin1"));
 }
 
+const CERT_PAGE = [
+	[50, 760, "Energieausweis f\\374r Wohngeb\\344ude"],
+	[50, 700, "Heizw\\344rmebedarf"],
+	[250, 700.8, "45,6 kWh/m\\262a"],
+	[50, 680, "fGEE"],
+	[250, 680, "0,82"],
+];
+// Enough text not to count as a scan, no certificate keyword.
+const FILLER_PAGE = Array.from({ length: 12 }, (_, i) => [
+	50,
+	700 - 20 * i,
+	`Baubeschreibung Abschnitt ${i}`,
+]);
+
 test("pdfToText rebuilds lines and column gaps from text positions", async () => {
-	const { text, pages, linePos } = await e.pdfToText(
-		makePdf([
-			[50, 700, "Heizw\\344rmebedarf"],
-			[250, 700.8, "45,6 kWh/m\\262a"],
-			[50, 680, "fGEE"],
-			[250, 680, "0,82"],
-		]),
-	);
-	assert.equal(pages, 1);
+	const { text, pages, linePos, pagesRead, firstPage } = await e.pdfToText(makePdf([CERT_PAGE]));
+	assert.deepEqual([pages, pagesRead, firstPage], [1, 1, 1]);
 	const lines = text.split("\n");
-	assert.deepEqual(lines.slice(0, 2).map(e.cells), [
+	assert.deepEqual(lines.slice(1, 3).map(e.cells), [
 		["Heizwärmebedarf", "45,6 kWh/m²a"],
 		["fGEE", "0,82"],
 	]);
 	assert.equal(linePos.length, text.split("\n").length - 1);
-	assert.equal(linePos[0].y, 700.8);
+	assert.equal(linePos[1].y, 700.8);
 	assert.equal(e.extract(text, linePos).hwb, "45.6");
+});
+
+test("pdfToText finds a certificate that starts behind the page window", async () => {
+	const front = Array.from({ length: e.PAGE_WINDOW + 3 }, () => FILLER_PAGE);
+	const r = await e.pdfToText(makePdf([...front, CERT_PAGE, FILLER_PAGE]));
+	assert.deepEqual([r.pages, r.firstPage, r.pagesRead], [e.PAGE_WINDOW + 5, e.PAGE_WINDOW + 4, 2]);
+	assert.equal(r.linePos[0].page, r.firstPage);
+	const row = e.analyse(r.text, r.linePos, r.pagesRead, r.firstPage);
+	assert.equal(row.hwb, "45.6");
+	assert.match(row.status, /^OK · .* · ab Seite 18$/);
+});
+
+test("a bare title page in front of an embedded certificate belongs to it", async () => {
+	const front = Array.from({ length: e.PAGE_WINDOW + 1 }, () => FILLER_PAGE);
+	const title = [[50, 700, "ENERGIEAUSWEIS"], ...FILLER_PAGE];
+	const r = await e.pdfToText(makePdf([...front, title, CERT_PAGE]));
+	assert.deepEqual([r.firstPage, r.pagesRead], [e.PAGE_WINDOW + 2, 2]);
+});
+
+test("a page that merely mentions key figures does not open a window", async () => {
+	const mention = [...FILLER_PAGE, [50, 300, "HWB 45,6 kWh/m\\262a laut Expos\\351"]];
+	assert.equal(e.isEnergyCertificate("HWB 45,6 kWh/m²a laut Exposé"), true);
+	assert.equal(e.isCertificatePage("HWB 45,6 kWh/m²a laut Exposé"), false);
+	const front = Array.from({ length: e.PAGE_WINDOW + 1 }, () => FILLER_PAGE);
+	const r = await e.pdfToText(makePdf([...front, mention]));
+	assert.equal(r.firstPage, 1);
+});
+
+test("pdfToText keeps the first window when no later page is a certificate", async () => {
+	const r = await e.pdfToText(
+		makePdf(Array.from({ length: e.PAGE_WINDOW + 4 }, () => FILLER_PAGE)),
+	);
+	assert.deepEqual([r.firstPage, r.pagesRead], [1, e.PAGE_WINDOW]);
+	assert.equal(e.analyse(r.text, r.linePos, r.pagesRead, r.firstPage), null);
+});
+
+test("pdfToText prefers the first window when it already is a certificate", async () => {
+	const back = Array.from({ length: e.PAGE_WINDOW + 2 }, () => CERT_PAGE);
+	const r = await e.pdfToText(makePdf([CERT_PAGE, ...back]));
+	assert.deepEqual([r.firstPage, r.pagesRead], [1, e.PAGE_WINDOW]);
+});
+
+test("analyse separates scan, foreign PDF and certificate", () => {
+	const cert =
+		"ENERGIEAUSWEIS für Wohngebäude\nHeizwärmebedarf  HWB  45,6 kWh/m²a\nfGEE  0,82\n".repeat(3);
+	assert.equal(e.analyse("Rechnung Nr. 4711 ".repeat(20), null, 1, 1), null);
+	assert.equal(e.analyse("Seite 1", null, 1, 1).status, "MANUELL · kein Text (Scan?)");
+	const ok = e.analyse(cert, null, 1, 1);
+	assert.equal(ok.hwb, "45.6");
+	assert.match(ok.status, /^OK · \d+ Kennzahlen$/);
+	// the text density counts the pages read, not the pages of the PDF
+	assert.match(e.analyse(cert, null, 2, 1).status, /^OK/);
+	assert.equal(e.analyse(cert, null, 400, 1).status, "MANUELL · kein Text (Scan?)");
+	assert.match(
+		e.analyse("ENERGIEAUSWEIS für Wohngebäude ".repeat(10), null, 1, 1).status,
+		/^MANUELL · Kennzahlen nicht gefunden$/,
+	);
 });
 
 test("vendored pdf.js matches the version the harness tests with", () => {
