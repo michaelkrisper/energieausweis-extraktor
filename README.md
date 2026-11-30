@@ -69,8 +69,11 @@ drag and drop). Firefox and Safari fall back to `<input webkitdirectory>`.
    bounds; class letters printed on the cover page are cross-checked against the extracted
    values.
 
-Only the first 14 pages of a PDF are read. The extraction is heuristic: review values before
-using them.
+Only a window of 14 pages is read per PDF, because the appendices behind the form pages carry
+numbers that would displace the right ones. Normally that is pages 1-14; if those are not a
+certificate (exposé, report or cover letters in front), the window starts at the first later
+page that looks like one (status `… · ab Seite N`). The extraction is heuristic: review values
+before using them.
 
 ## Development
 

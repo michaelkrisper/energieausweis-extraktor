@@ -51,7 +51,8 @@ node test/dump.js test/samples/<file>.pdf 2>/dev/null      # layout text exactly
   `const NUM_KEYS` to `// ---- State`), so browser and tests run the same code. It also
   holds the Node copy of `pdfToText`. `validate.js` and `dump.js` build on it.
 - Pipeline: `pdfToText` (pdf.js items -> `groupLines` -> layout text plus `linePos` with
-  the real positions; first 14 pages only) -> length-preserving normalisation
+  the real positions; a window of `PAGE_WINDOW` = 14 pages, normally pages 1-14, else
+  from the first later page that starts a certificate) -> length-preserving normalisation
   (MacRoman mojibake, English number format, Unicode minus, `kWh/m2a`) ->
   `extract(text, linePos)`, one value per field -> editable table -> `.xlsx`.
 - `COLUMNS` is the union of all OIB editions (2011/2015/2019/2023); order = Excel order.
@@ -62,6 +63,8 @@ node test/dump.js test/samples/<file>.pdf 2>/dev/null      # layout text exactly
   (inherited downwards; a UI toggle lifts it), `isEnergyCertificate` skips other PDFs,
   `runScan()` is the one pipeline for picker, drag and drop and the
   `<input webkitdirectory>` fallback.
+  The scan / foreign PDF / status decision is `analyse()` inside the engine slice, so
+  the unit tests cover it; keep such decisions out of `runScan()`.
 
 ## Engine rules
 

@@ -18,7 +18,11 @@ const EXPORTS = [
 	"cells",
 	"groupLines",
 	"isEnergyCertificate",
+	"isCertificatePage",
 	"extract",
+	"analyse",
+	"PAGE_WINDOW",
+	"START_SEARCH_MAX",
 ];
 const engine = new Function(`${src}\nreturn { ${EXPORTS.join(", ")} };`)();
 
@@ -42,34 +46,63 @@ async function pdfToText(buf, tweak) {
 		useWorkerFetch: false,
 		isEvalSupported: false,
 	});
-	const doc = await task.promise;
-	const pages = doc.numPages;
-	let text = "";
-	const linePos = [];
-	for (let p = 1; p <= Math.min(pages, 14); p++) {
-		const tc = await (await doc.getPage(p)).getTextContent();
-		const items = [];
-		for (const it of tweak ? tweak(tc.items, p) : tc.items) {
-			if (!it.str || !it.transform) continue;
-			items.push({ x: it.transform[4], y: it.transform[5], w: it.width || 0, s: it.str });
-		}
-		for (const parts of engine.groupLines(items)) {
-			let line = "",
-				lastX = null;
-			for (const pt of parts) {
-				if (lastX !== null && pt.x - lastX > 14) line += "  ";
-				line += pt.s;
-				lastX = pt.x + pt.s.length * 5;
+	try {
+		const doc = await task.promise;
+		const pages = doc.numPages;
+		const read = async (from) => {
+			let text = "";
+			const linePos = [];
+			const to = Math.min(pages, from + engine.PAGE_WINDOW - 1);
+			for (let p = from; p <= to; p++) {
+				const tc = await (await doc.getPage(p)).getTextContent();
+				const items = [];
+				for (const it of tweak ? tweak(tc.items, p) : tc.items) {
+					if (!it.str || !it.transform) continue;
+					items.push({ x: it.transform[4], y: it.transform[5], w: it.width || 0, s: it.str });
+				}
+				for (const parts of engine.groupLines(items)) {
+					let line = "",
+						lastX = null;
+					for (const pt of parts) {
+						if (lastX !== null && pt.x - lastX > 14) line += "  ";
+						line += pt.s;
+						lastX = pt.x + pt.s.length * 5;
+					}
+					text += `${line}\n`;
+					const y = Math.max(...parts.map((q) => q.y));
+					linePos.push({ page: p, y, parts });
+				}
+				text += "\n";
+				linePos.push({ page: p, parts: [] });
 			}
-			text += `${line}\n`;
-			const y = Math.max(...parts.map((q) => q.y));
-			linePos.push({ page: p, y, parts });
+			return { text, linePos, pagesRead: to - from + 1 };
+		};
+		let firstPage = 1;
+		let out = await read(1);
+		if (pages > engine.PAGE_WINDOW && !engine.isEnergyCertificate(out.text, out.linePos)) {
+			let prevAP = false;
+			let prevTitle = false;
+			for (let p = engine.PAGE_WINDOW + 1; p <= Math.min(pages, engine.START_SEARCH_MAX); p++) {
+				const tc = await (await doc.getPage(p)).getTextContent();
+				const t = tc.items.map((it) => it.str || "").join(" ");
+				const ap = /ArchiPHYSIK/.test(t);
+				if (engine.isCertificatePage(t) || (ap && !prevAP)) {
+					const from = engine.isCertificatePage(t) && prevTitle ? p - 1 : p;
+					const cand = await read(from);
+					if (engine.isEnergyCertificate(cand.text, cand.linePos)) {
+						firstPage = from;
+						out = cand;
+						break;
+					}
+				}
+				prevAP = ap;
+				prevTitle = /energieausweis/i.test(t);
+			}
 		}
-		text += "\n";
-		linePos.push({ page: p, parts: [] });
+		return { ...out, pages, firstPage };
+	} finally {
+		await task.destroy();
 	}
-	await task.destroy();
-	return { text, pages, linePos };
 }
 
 module.exports = { ...engine, pdfToText, TEMPLATE };
