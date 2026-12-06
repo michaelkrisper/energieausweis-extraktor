@@ -5,7 +5,7 @@
 	"description": "Offline browser tool that extracts OIB key figures from Austrian energy performance certificate PDFs into Excel",
 	"license": "MIT",
 	"engines": {
-		"node": ">=22.13"
+		"node": ">=26"
 	},
 	"scripts": {
 		"build": "python3 build.py",
@@ -16,7 +16,7 @@
 		"validate": "node test/validate.js test/samples --jitter"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.9",
+		"@biomejs/biome": "2.6.10",
 		"pdfjs-dist": "6.5.438"
 	},
 	"comment": "dist/index.html ships with NO runtime dependencies; these are only for the dev/test harness."

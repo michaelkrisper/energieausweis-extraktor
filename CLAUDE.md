@@ -13,7 +13,7 @@ documents); code comments, docs and tests are English.
 
 ## Commands
 
-Node >= 22.13 (CI: `.nvmrc`), Python >= 3.12 (CI: `.python-version`).
+Node >= 26 (CI: `.nvmrc`), Python >= 3.12 (CI: `.python-version`).
 
 ```sh
 npm install                          # pdfjs-dist + Biome (dev only). No lockfile committed: never npm ci
