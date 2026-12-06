@@ -7,7 +7,7 @@ normalised Excel sheet.
 [![CI](https://github.com/michaelkrisper/energieausweis-extraktor/actions/workflows/ci.yml/badge.svg)](https://github.com/michaelkrisper/energieausweis-extraktor/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/v/tag/michaelkrisper/energieausweis-extraktor?sort=semver&label=version)](https://github.com/michaelkrisper/energieausweis-extraktor/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A522.13-339933.svg)](.nvmrc)
+[![Node](https://img.shields.io/badge/node-%E2%89%A526-339933.svg)](.nvmrc)
 
 Everything runs locally in the browser: no server, no upload, no installation. The page is a
 single self-contained HTML file and keeps working offline. The user interface is in German, the
@@ -78,7 +78,7 @@ before using them.
 
 ## Development
 
-Requirements: Node.js ≥ 22.13 (CI uses the version in [`.nvmrc`](.nvmrc)) and Python ≥ 3.12.
+Requirements: Node.js ≥ 26 (CI uses the version in [`.nvmrc`](.nvmrc)) and Python ≥ 3.12.
 
 ```bash
 npm install                     # dev dependencies: pdfjs-dist (test harness), Biome

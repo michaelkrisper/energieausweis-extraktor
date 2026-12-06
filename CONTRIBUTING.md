@@ -26,7 +26,7 @@
 
 ## Development
 
-Requirements: Node.js ≥ 22.13 (CI uses the version in [`.nvmrc`](.nvmrc)) and Python ≥ 3.12.
+Requirements: Node.js ≥ 26 (CI uses the version in [`.nvmrc`](.nvmrc)) and Python ≥ 3.12.
 
 ```bash
 npm install                     # dev dependencies: pdfjs-dist (test harness), Biome
